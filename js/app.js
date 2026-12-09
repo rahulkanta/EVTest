@@ -447,43 +447,56 @@
     const S = A.summary;
     const head = h('div', { class: 'card' }, h('h2', { text: title }),
       h('p', { class: 'muted', text: `${when(S.start)} → ${when(S.end)} · ${dur(S.hours * 3600)} · ${S.km != null ? S.km + ' km' : ''} · charge ${fmt(S.socStart, 1)}% → ${fmt(S.socEnd, 1)}%` }),
-      h('p', { class: 'muted', text: `Assumes ${cfg.usableKwh} kWh battery, ${cfg.refWhKm} Wh/km reference, ${cfg.chemistry} cells. Values marked "reported" come from the car; "calculated" ones are PackPulse estimates.` }),
-      !S.hasCurrent ? h('div', { class: 'notice warn', text: 'No pack current in this data, so energy-based checks (capacity, resistance, exact consumption, charge-reading jumps while driving) are not possible. Map current and voltage with Discover to unlock them.' }) : null);
+      h('p', { class: 'muted', text: `Assumes ${cfg.usableKwh} kWh battery, ${cfg.chemistry} cells. Values marked "reported" come from the car; "calculated" ones are PackPulse estimates.` }),
+      !S.hasCurrent ? h('div', { class: 'notice warn', text: 'No pack current in this data, so sudden charge drops cannot be detected and cell resistance cannot be checked. Map pack current and voltage on the Discover tab to unlock them.' }) : null);
+
+    // ---- Cells and the charge drop ----
+    const CC = A.cellCheck;
+    const ISSUE = { capacity: 'Low capacity', resistance: 'High resistance', rest: 'Sits low at rest' };
+    const cells = h('div', { class: 'card' }, h('h2', { text: 'Is a damaged cell behind the charge drop?' }),
+      h('div', { class: 'finding' }, statusChip(CC.verdict.level), h('div', { class: 't', text: CC.verdict.title }), h('div', { class: 'ev', text: CC.verdict.text })));
+    if (CC.cells.length) {
+      cells.append(h('h3', { text: 'Cells that stand out', style: { marginTop: '0.8rem' } }),
+        h('table', { class: 'stack-table' }, h('tr', {}, h('th', { text: 'Cell' }), h('th', { text: 'Problem' }), h('th', { text: 'Evidence' }), h('th', { text: 'What it does to your charge' })),
+          CC.cells.flatMap((c) => c.issues.map((x) => h('tr', {},
+            h('td', { class: 'cell-id', text: 'Cell ' + c.id }),
+            h('td', { 'data-label': 'Problem' }, h('div', { style: { fontWeight: 600 }, text: ISSUE[x.type] + (c.suspected ? ' (suspected)' : '') }), statusChip(x.level)),
+            h('td', { 'data-label': 'Evidence', text: x.amount }), h('td', { 'data-label': 'Effect', text: x.effect }))))));
+    }
+    cells.append(h('h3', { text: 'Sudden charge drops in this recording', style: { marginTop: '0.8rem' } }));
+    if (!S.hasCurrent) cells.append(h('p', { class: 'muted', text: 'Needs pack current to tell a sudden drop from normal use.' }));
+    else if (!CC.drops.length) cells.append(h('p', { class: 'muted', text: 'None. The charge reading fell only as fast as the energy taken out of the battery, so no cell pulled it down.' }));
+    else CC.drops.forEach((d) => cells.append(h('div', { class: 'finding' }, statusChip(d.level),
+      h('div', { class: 't', text: `${when(d.t0)}: charge fell from ${d.from}% to ${d.to}% — ${fmt(Math.abs(d.excess), 1)} points more than the energy used explains` }),
+      h('div', { class: 'ev', text: d.cause }))));
+    const cov = CC.coverage;
+    cells.append(h('p', { class: 'muted', style: { marginTop: '0.6rem' }, text:
+      (CC.mode === 'full' ? `Checked all ${cov.nCells} cells one by one.` : CC.mode === 'extremes' ? 'Checked from the highest/lowest cell readings only (map the full cell list for a cell-by-cell check).' : 'No cell readings.') +
+      (cov.socMin != null ? ` Charge range in this recording: ${cov.socMin}–${cov.socMax}%.` : '') + (cov.loadRangeA != null ? ` Current range: ${cov.loadRangeA} A.` : '') +
+      ' Best results: a drive that goes down to about 20% charge, including some firm acceleration, with a few minutes parked at the end.' }));
+    const cellChart = h('div', { class: 'card chart-card' });
+    if (CC.series && CC.series.length) {
+      const colors = ['var(--series-2)', 'var(--series-1)', 'var(--series-3)'];
+      cellChart.append(h('h3', {}, 'Flagged cells compared with the average cell', h('small', { class: 'muted', text: 'mV · below 0 = lower than average' })),
+        h('div', { class: 'legend' }, CC.series.map((x, i) => h('span', {}, h('i', { style: { background: colors[i] } }), 'Cell ' + x.id))), h('div', { id: 'r-cells' }));
+    } else cellChart.append(h('h3', {}, 'Cell spread', h('small', { class: 'muted', text: 'highest minus lowest cell, mV' })), h('div', { id: 'r-cells' }));
+
     const score = h('div', { class: 'card' }, h('h2', { text: 'Battery check' }), h('div', { class: 'score' },
       A.scorecard.map((r) => h('div', { class: 'tile ' + r.level }, h('div', { class: 'row between' }, h('span', { class: 'k', text: r.label }), statusChip(r.level)), h('div', { class: 'v', text: r.value }), h('div', { class: 's', text: r.source })))));
-
-    const at = A.attribution;
-    const drop = h('div', { class: 'card' }, h('h2', { text: 'Why did the charge drop?' }));
-    if (at.netDrop != null) {
-      drop.append(h('p', { text: `Charge used: ${fmt(at.netDrop, 1)} points${at.charged > 0.05 ? ` (plus ${fmt(at.charged, 1)} points added while charging)` : ''}. Where it went:` }));
-      const bars = h('div');
-      drop.append(bars);
-      setTimeout(() => PP.charts.barChart(bars, at.items.filter((x) => x.pp > 0.04).map((x) => ({ label: x.label, value: x.pp, note: x.how, color: x.key === 'bms' ? 'var(--series-2)' : 'var(--series-1)' })), { horizontal: true, unitShort: 'pts', decimals: 1, label: 'Charge used by cause' }), 0);
-      drop.append(h('p', { class: 'muted', text: 'Orange = the reading moved without matching energy use (an estimate correction, not energy actually lost). Hover a bar for how it was worked out.' }));
-    } else drop.append(h('p', { class: 'muted', text: 'This data has no charge reading.' }));
-    const bd = Object.values(A.breakdown).sort((a, b) => b.seconds - a.seconds);
-    drop.append(h('div', { class: 'scroll-x' }, h('table', {}, h('tr', {}, h('th', { text: 'What the car was doing' }), h('th', { class: 'num', text: 'Time' }), h('th', { class: 'num', text: 'Charge change' }), h('th', { class: 'num', text: 'Energy (kWh)' }), h('th', { class: 'num', text: 'Distance' })),
-      bd.map((x) => h('tr', {}, h('td', { text: x.label }), h('td', { class: 'num', text: dur(x.seconds) }), h('td', { class: 'num', text: x.socKnown ? fmt(x.dSoc, 1, 'pts') : '—' }), h('td', { class: 'num', text: x.kwh ? fmt(x.kwh, 2) : '—' }), h('td', { class: 'num', text: x.km > 0.05 ? fmt(x.km, 1, 'km') : '—' }))))));
-
-    const findings = h('div', { class: 'card' }, h('h2', { text: 'Findings' }),
-      A.reasons.length ? A.reasons.map((r) => h('div', { class: 'finding' }, statusChip(r.level), h('div', { class: 't', text: r.title }), r.evidence ? h('div', { class: 'ev', text: r.evidence }) : null, r.advice ? h('div', { class: 'adv', text: r.advice }) : null))
+    const packReasons = A.reasons.filter((r) => r.cat === 'pack');
+    const findings = h('div', { class: 'card' }, h('h2', { text: 'Whole-battery checks' }),
+      packReasons.length ? packReasons.map((r) => h('div', { class: 'finding' }, statusChip(r.level), h('div', { class: 't', text: r.title }), r.evidence ? h('div', { class: 'ev', text: r.evidence }) : null, r.advice ? h('div', { class: 'adv', text: r.advice }) : null))
         : h('p', { class: 'muted', text: 'Nothing to report yet — longer recordings with more data give more findings.' }));
 
-    const extras = h('div', { class: 'grid2' });
-    if (A.consumption && A.consumption.bySpeed.length) {
-      extras.append(h('div', { class: 'card' }, h('h3', { text: 'Consumption by speed' }), h('table', {}, h('tr', {}, h('th', { text: 'Speed' }), h('th', { class: 'num', text: 'Distance' }), h('th', { class: 'num', text: 'Wh/km' })),
-        A.consumption.bySpeed.map((b) => h('tr', {}, h('td', { text: b.label }), h('td', { class: 'num', text: fmt(b.km, 1, 'km') }), h('td', { class: 'num', text: fmt(b.whKm, 0) }))))));
-    }
-    if (A.events.length) {
-      extras.append(h('div', { class: 'card' }, h('h3', { text: 'Charge-reading jumps' }), h('table', {}, h('tr', {}, h('th', { text: 'When' }), h('th', { class: 'num', text: 'From → to' }), h('th', { class: 'num', text: 'Unexplained' })),
-        A.events.map((e) => h('tr', {}, h('td', { text: when(e.t0) }), h('td', { class: 'num', text: `${e.from}% → ${e.to}%` }), h('td', { class: 'num', text: fmt(e.excess, 1, 'pts') }))))));
-    }
     const F = PP.analysis.fillForward(samples);
     const pts = (k) => F.filter((s) => s[k] != null).map((s) => [s.t, s[k]]);
-    const charts = h('div', { class: 'grid2', style: { marginTop: '0.9rem' } }, chartCard('r-soc', 'Charge over the session', '%'), chartCard('r-pow', 'Battery power', 'kW'));
-    root.replaceChildren(controls, head, score, drop, findings, extras, charts);
+    const charts = h('div', { class: 'grid2' }, cellChart, chartCard('r-soc', 'Charge over the recording', '%'));
+    root.replaceChildren(controls, head, cells, charts, h('div', { style: { height: '0.9rem' } }), score, findings);
+    if (CC.series && CC.series.length) {
+      const colors = ['var(--series-2)', 'var(--series-1)', 'var(--series-3)'];
+      PP.charts.lineChart($('#r-cells'), CC.series.map((x, i) => ({ name: 'Cell ' + x.id, short: '#' + x.id, color: colors[i], points: x.points })), { unitShort: 'mV', decimals: 0, zero: true });
+    } else PP.charts.lineChart($('#r-cells'), [{ name: 'Spread', color: 'var(--series-1)', points: pts('cellDeltaMv') }], { unitShort: 'mV', decimals: 0, zero: true, empty: 'Needs highest/lowest cell voltages' });
     PP.charts.lineChart($('#r-soc'), [{ name: 'Charge', color: 'var(--series-1)', points: pts('soc') }], { unitShort: '%', decimals: 1 });
-    PP.charts.lineChart($('#r-pow'), [{ name: 'Power', color: 'var(--series-1)', points: pts('powerKw') }], { unitShort: 'kW', decimals: 1, zero: true, empty: 'Needs pack voltage and current' });
   }
 
   /* ------------------------------------------------------------------ *
@@ -825,10 +838,13 @@
           'Capacity needs a big change in charge (≥ 30 points, e.g. a 20→100% charge) for a firm figure.',
           'Cell spread on LFP is only meaningful near empty or full; in the middle the voltage curve is flat and hides differences.',
           'Pack resistance is most useful as a trend: record the same kind of drive every few months and compare.',
-          'Charge-reading jumps are corrections by the battery computer, not lost energy. On LFP they are common if the car has not been charged to 100% for a while.')),
-      ...sec('Common reasons the charge drops faster than expected',
-        ul('Speed: consumption rises steeply above ~70 km/h.', 'A/C and cabin heating, especially when idling.', 'Short trips and cold cells.', 'Battery-computer corrections near the bottom of the charge (looks like a sudden drop).',
-          'A weak cell that reaches empty before the rest.', 'Parked drain: connected-car features, accessories, a weak 12 V battery, or an OBD adapter left plugged in.')),
+          'Sudden charge drops are corrections by the battery computer. The report says whether a damaged cell caused one, or whether it was a normal re-estimate (common on LFP if the car has not been charged to 100% for a while).')),
+      ...sec('Is a damaged cell behind my charge drop?',
+        ul('The report checks every cell for three signs of damage: low capacity (falls behind the others as the charge drops), high resistance (sags more under load), and sitting low at rest (imbalance or self-discharge).',
+          'Each sudden charge drop — the reading falling faster than the energy taken out explains — is traced to the cell that was lowest at that moment, corrected for its own sag under load. If that cell is flagged, it is named as the likely cause; if all cells were close together, the drop is a normal re-estimate by the battery computer, not a damaged cell.',
+          'Best data: map the full cell-voltage list (not only highest/lowest cell), then record a drive that goes down to about 20% charge, with some firm acceleration and a few minutes parked at the end.',
+          'With only highest/lowest cell readings PackPulse can name a suspect but not confirm it.',
+          'Repeat every few weeks: a cell whose gap keeps growing is getting worse.')),
       ...sec('Safety and privacy',
         ul('PackPulse only reads. A gate in the code refuses clear-codes, write, routine, reset and security-access commands before they reach the adapter — including in imported profiles and the console.',
           'Read while parked, or let a passenger operate the phone. Do not interact with the screen while driving.',

@@ -35,7 +35,8 @@
   const LOOP = PHASES[PHASES.length - 1].until;
 
   class VirtualCar {
-    constructor(seed) {
+    constructor(seed, opts) {
+      const faults = !(opts && opts.faults === false);
       let x = seed || 7;
       this.rand = () => ((x = (x * 16807) % 2147483647) / 2147483647);
       this.n = 96;
@@ -49,10 +50,10 @@
       this.t = 0;
       this.temps = new Array(8).fill(30).map((v, i) => v + (i % 3) * 0.6);
       this.relCap = new Array(this.n).fill(1).map(() => 1 + (this.rand() - 0.5) * 0.01);
-      this.relCap[36] = 0.93; // cell 37: weak capacity
+      if (faults) this.relCap[36] = 0.93; // cell 37: weak capacity
       this.offset = new Array(this.n).fill(0).map(() => (this.rand() - 0.5) * 0.6);
       this.res = new Array(this.n).fill(0.0008).map((r) => r * (0.9 + this.rand() * 0.2));
-      this.res[60] = 0.0017; // cell 61: high resistance
+      if (faults) this.res[60] = 0.0017; // cell 61: high resistance
     }
     phase() {
       const p = this.t % LOOP;
@@ -129,7 +130,7 @@
     constructor(opts) {
       this.speedup = (opts && opts.speedup) || 20;
       this.name = `Virtual adapter (demo car, ${this.speedup}x time)`;
-      this.car = new VirtualCar(opts && opts.seed);
+      this.car = new VirtualCar(opts && opts.seed, opts);
       this.cb = () => {};
       this.header = '7DF';
       this.realStart = Date.now();
@@ -227,8 +228,8 @@
    * Run the whole stack (driver → profile → poller) against a fresh virtual car on a
    * simulated clock, as fast as the CPU allows. Returns the samples of one full cycle.
    */
-  async function quickDemoSession(profile, onProgress) {
-    const vt = new VirtualTransport({ seed: 7 });
+  async function quickDemoSession(profile, onProgress, opts) {
+    const vt = new VirtualTransport(Object.assign({ seed: 7 }, opts));
     const STEP = 0.6;
     const sync = {
       name: 'virtual (fast)', cb: null,

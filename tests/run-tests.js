@@ -91,6 +91,28 @@ function ok(cond, name, extra) {
   ok(A.reasons.length >= 4, `produced ${A.reasons.length} reasons`);
   A.reasons.forEach((x) => console.log('      [' + x.level + ']', x.title));
 
+  console.log('Cell diagnosis');
+  const CC = A.cellCheck;
+  ok(CC.mode === 'full' && CC.verdict.level === 'concern', 'faulty car: verdict is "damaged"', CC.verdict);
+  const c37 = CC.cells.find((c) => c.id === 37), c61 = CC.cells.find((c) => c.id === 61);
+  ok(c37 && c37.issues.map((x) => x.type).join() === 'capacity', 'cell 37 flagged for low capacity only', c37);
+  ok(c61 && c61.issues.map((x) => x.type).join() === 'resistance', 'cell 61 flagged for high resistance only', c61);
+  ok(CC.cells.length === 2, 'no other cells flagged', CC.cells.map((c) => c.id));
+  ok(CC.drops.length === 1 && CC.drops[0].cellId === 37 && CC.drops[0].level === 'concern', 'charge drop traced to cell 37 (not the sagging cell 61)', CC.drops);
+  const strip = (arr) => arr.map((x) => { const y = { ...x }; delete y.cells; return y; });
+  const X = PP.analysis.analyzeSession(strip(samples), { usableKwh: 30.7, chemistry: 'LFP' }).cellCheck;
+  ok(X.mode === 'extremes' && X.verdict.level === 'watch', 'highest/lowest only: suspects, not a firm verdict', X.verdict);
+  ok(X.cells.some((c) => c.id === 37 && c.issues[0].type === 'capacity') && X.cells.some((c) => c.id === 61 && c.issues[0].type === 'resistance'), 'highest/lowest only: names 37 (capacity) and 61 (resistance)', X.cells);
+  ok(X.drops.length === 1 && X.drops[0].cellId === 37, 'highest/lowest only: drop traced to cell 37', X.drops);
+  const healthy = await PP.quickDemoSession(profile, null, { faults: false });
+  const H = PP.analysis.analyzeSession(healthy, { usableKwh: 30.7, cellsInSeries: 96, chemistry: 'LFP' }).cellCheck;
+  ok(H.verdict.level === 'good' && H.cells.length === 0, 'healthy car: no damaged cell (no false alarm)', H.cells);
+  ok(H.drops.length === 1 && H.drops[0].level === 'good', 'healthy car: drop explained as a normal re-estimate, not a cell', H.drops);
+  const HX = PP.analysis.analyzeSession(strip(healthy), { usableKwh: 30.7, chemistry: 'LFP' }).cellCheck;
+  ok(HX.verdict.level === 'good' && HX.cells.length === 0, 'healthy car, highest/lowest only: no false alarm', HX.cells);
+  const N = PP.analysis.analyzeSession(samples.map((x) => ({ t: x.t, soc: x.soc, packV: x.packV, packI: x.packI })), { usableKwh: 30.7 }).cellCheck;
+  ok(N.mode === 'none' && N.verdict.level === 'na', 'no cell data: says so instead of guessing');
+
   console.log('Discover');
   const mods = await PP.discover.findModules(elm);
   ok(mods.length === 2 && mods.some((m) => m.tx === '7E4' && m.vin === 'PPDEMO0EV00000001'), 'finds engine + battery modules', mods);
