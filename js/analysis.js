@@ -485,49 +485,6 @@
   }
 
   /* ------------------------------------------------------------------ *
-   * Manual log (no adapter needed): SOC and odometer noted by hand.
-   * Each entry describes what happened *since the previous entry*.
-   * ------------------------------------------------------------------ */
-  function analyzeLog(entries, config) {
-    const cfg = { ...DEFAULTS, ...(config || {}) };
-    const E = [...(entries || [])].filter((e) => isFinite(e.t) && isFinite(e.soc)).sort((a, b) => a.t - b.t);
-    const legs = [];
-    for (let i = 1; i < E.length; i++) {
-      const a = E[i - 1], b = E[i];
-      const hours = (b.t - a.t) / 3.6e6;
-      const dSoc = b.soc - a.soc;
-      const km = a.odo != null && b.odo != null && b.odo >= a.odo ? b.odo - a.odo : null;
-      const leg = { from: a, to: b, kind: b.state || (km ? 'driving' : 'parked'), hours: round(hours, 2), dSoc: round(dSoc, 1), km: km != null ? round(km, 1) : null, ac: !!b.ac, ambient: b.ambient };
-      if (leg.kind === 'driving' && km > 0 && dSoc < 0) {
-        leg.whKm = round(((-dSoc / 100) * cfg.usableKwh * 1000) / km, 0);
-        leg.kmPerPct = round(km / -dSoc, 2);
-      }
-      if (leg.kind === 'parked' && hours >= 1) leg.pctPerDay = round((-dSoc / hours) * 24, 2);
-      legs.push(leg);
-    }
-    const drives = legs.filter((l) => l.whKm != null);
-    const parks = legs.filter((l) => l.pctPerDay != null);
-    const totKm = drives.reduce((a, l) => a + l.km, 0);
-    const totPct = drives.reduce((a, l) => a - l.dSoc, 0);
-    const avgWhKm = totKm ? round(((totPct / 100) * cfg.usableKwh * 1000) / totKm, 0) : null;
-    const grp = (f) => { const d = drives.filter(f); const km = d.reduce((a, l) => a + l.km, 0); const pct = d.reduce((a, l) => a - l.dSoc, 0); return km ? { km: round(km, 0), whKm: round(((pct / 100) * cfg.usableKwh * 1000) / km, 0), n: d.length } : null; };
-    const withAc = grp((l) => l.ac), noAc = grp((l) => !l.ac);
-    const parkH = parks.reduce((a, l) => a + l.hours, 0);
-    const drainPerDay = parkH ? round((parks.reduce((a, l) => a - l.dSoc, 0) / parkH) * 24, 2) : null;
-    const reasons = [];
-    if (avgWhKm != null) {
-      reasons.push({ level: avgWhKm > cfg.refWhKm * 1.15 ? 'watch' : 'good', title: `Average ${avgWhKm} Wh/km → about ${round((cfg.usableKwh * 1000) / avgWhKm, 0)} km from 100% to 0%`, evidence: `${round(totKm, 0)} km over ${drives.length} logged drive(s). Assumes ${cfg.usableKwh} kWh usable.`, advice: null });
-      const worst = [...drives].sort((a, b) => b.whKm - a.whKm)[0];
-      if (worst && avgWhKm && worst.whKm > avgWhKm * 1.3 && drives.length > 2) reasons.push({ level: 'info', title: `Thirstiest drive: ${worst.whKm} Wh/km`, evidence: `${worst.km} km${worst.ac ? ' with A/C' : ''}${worst.from.note ? ' — ' + worst.from.note : ''}${worst.to.note ? ' — ' + worst.to.note : ''}.`, advice: 'Compare with your notes: speed, traffic, load and A/C use explain most of the difference.' });
-    }
-    if (withAc && noAc && withAc.n >= 1 && noAc.n >= 1) reasons.push({ level: 'info', title: `A/C drives used ${withAc.whKm} Wh/km vs ${noAc.whKm} Wh/km without`, evidence: `${withAc.km} km with A/C, ${noAc.km} km without.`, advice: null });
-    if (drainPerDay != null) reasons.push({ level: drainPerDay > 2 ? 'concern' : drainPerDay > 1 ? 'watch' : 'good', title: `Parked drain ${drainPerDay}% per day`, evidence: `${round(parkH, 0)} h of parking logged.`, advice: drainPerDay > 1 ? 'Unplug any OBD adapter, check accessories, and have the 12 V battery checked. Readings at 1% resolution need ≥ 24 h of parking to be meaningful.' : null });
-    const jumps = legs.filter((l) => l.kind === 'parked' && l.hours < 2 && l.dSoc <= -3);
-    for (const j of jumps) reasons.push({ level: 'watch', title: `Charge fell ${-j.dSoc} points in ${j.hours} h while parked`, evidence: 'Too fast for normal standby draw.', advice: 'This is often the battery computer correcting its estimate (common on LFP when last full charge was long ago). Charge to 100% and watch whether it repeats.' });
-    return { legs, avgWhKm, drainPerDay, withAc, noAc, reasons };
-  }
-
-  /* ------------------------------------------------------------------ *
    * Cell diagnosis: is any individual cell damaged, and did a damaged
    * cell cause the charge to drop?
    *   low capacity   — the cell falls further behind the others as the charge drops
@@ -704,5 +661,5 @@
     return res;
   }
 
-  PP.analysis = { analyzeSession, cellDiagnosis, analyzeLog, fillForward, DEFAULTS, KIND_LABEL, linreg, median };
+  PP.analysis = { analyzeSession, cellDiagnosis, fillForward, DEFAULTS, KIND_LABEL, linreg, median };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -128,19 +128,6 @@ function ok(cond, name, extra) {
   const rank = cands.findIndex((c) => c.did === 'D001' && c.start === 0 && c.len === 2 && Math.abs(c.scale - 0.01) < 1e-9);
   ok(rank >= 0 && rank < 3, `calibration ranks D001 bytes 0-1 ×0.01 at #${rank + 1}`, { snaps: snaps.map((x) => x.value), top: cands.slice(0, 3) });
 
-  console.log('Manual log');
-  const T = (h) => Date.parse('2026-12-01T00:00:00Z') + h * 3.6e6;
-  const L = PP.analysis.analyzeLog([
-    { t: T(0), soc: 100, odo: 1000 },
-    { t: T(1), soc: 88, odo: 1032, state: 'driving', ac: true },
-    { t: T(13), soc: 86, odo: 1032, state: 'parked' },
-    { t: T(14), soc: 76, odo: 1062, state: 'driving' },
-    { t: T(14.5), soc: 71, odo: 1062, state: 'parked' },
-  ], { usableKwh: 25, refWhKm: 120 });
-  ok(L.avgWhKm === Math.round((22 / 100) * 25000 / 62), 'average Wh/km from SOC and odometer', L.avgWhKm);
-  ok(L.withAc && L.noAc && L.withAc.whKm > L.noAc.whKm, 'A/C vs no-A/C split');
-  ok(L.reasons.some((x) => /fell 5 points/.test(x.title)), 'flags fast drop while parked');
-
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

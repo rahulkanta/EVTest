@@ -11,7 +11,6 @@ It was written with the Tata Punch.ev (LFP pack, 25 / 35 kWh) in mind, but nothi
 | **Live** | Charge, health (SOH), pack voltage and current, power, highest/lowest cell, cell spread, pack temperatures, speed, 12 V system, odometer. Includes a per-cell voltage chart. |
 | **Record and report** | Record a drive, an overnight park or a charge. The report covers:<br>• damaged cells (named by number) and whether they caused a charge drop<br>• state of health and measured capacity<br>• cell balance<br>• pack resistance<br>• temperature range<br>• 12 V health |
 | **Is a damaged cell behind the charge drop?** | Checks every cell for three signs of damage:<br>• **low capacity**: falls behind the others as the charge drops<br>• **high resistance**: sags more under load<br>• **sits low at rest**: imbalance or self-discharge<br>Each sudden charge drop (the reading falling faster than the energy used explains) is traced to the cell that was lowest at that moment, after correcting for that cell's own sag under load. The report then says either "caused by damaged cell N" or "normal re-estimate, no damaged cell". With only highest/lowest cell values mapped, it names suspects instead of confirming them. |
-| **SOC log (no adapter needed)** | Note charge % and odometer by hand. You get Wh/km, range from 100%, A/C vs no-A/C, and parked drain. |
 | **Discover** | Finds the battery module's identifiers on *your* car (see below), with read-only sweeps, snapshot comparison and automatic calibration. |
 | **Demo car** | A virtual adapter and a made-up car with planted faults, so you can try every screen without a car. |
 
@@ -48,7 +47,7 @@ Then open `http://localhost:8000`.
 - **GitHub Pages:** push the folder to a repository and enable Pages.
 - Then open the URL in Chrome on the phone. "Add to Home screen" makes it feel like an app.
 
-**iPhone / iPad:** Safari has no Web Bluetooth. The SOC log and the demo work. For live data, use an Android phone or a laptop, or a Web-Bluetooth browser app such as Bluefy.
+**iPhone / iPad:** Safari has no Web Bluetooth. The demo works. For live data, use an Android phone or a laptop, or a Web-Bluetooth browser app such as Bluefy.
 
 ## Adapters
 

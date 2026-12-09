@@ -46,7 +46,6 @@
     settings: Object.assign({ variant: 'punch-mr', usableKwh: 25, refWhKm: 120, cellsInSeries: '', chemistry: 'LFP', theme: 'dark', baud: 38400, interval: 1000, adapter: 'ble' }, kv.get('settings', {})),
     userProfiles: kv.get('profiles', []),
     activeProfileId: kv.get('activeProfile', 'punch-template'),
-    log: kv.get('log', []),
     snapshots: kv.get('snapshots', []),
     conn: null, // {transport, elm, poller, kind, info, loop}
     live: [],
@@ -78,7 +77,7 @@
   /* ------------------------------------------------------------------ *
    * Navigation and theme
    * ------------------------------------------------------------------ */
-  const VIEWS = { connect: renderConnect, live: renderLive, report: renderReport, log: renderLog, sessions: renderSessions, discover: renderDiscover, profiles: renderProfiles, help: renderHelp };
+  const VIEWS = { connect: renderConnect, live: renderLive, report: renderReport, sessions: renderSessions, discover: renderDiscover, profiles: renderProfiles, help: renderHelp };
   function show(view) {
     state.view = view;
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
@@ -288,7 +287,7 @@
           ? h('button', { class: 'btn danger', text: 'Disconnect', on: { click: () => disconnect() } })
           : h('button', { class: 'btn primary', text: kind === 'demo' ? 'Start demo car' : 'Connect', disabled: (kind === 'ble' && !bleOk) || (kind === 'serial' && !serOk), on: { click: () => connect(kind) } }),
         state.conn ? h('span', { class: 'muted', text: `${state.conn.transport.name} · ${state.conn.info.id || ''}` }) : null),
-      isIOS && kind !== 'demo' ? h('div', { class: 'notice warn', text: 'iPhone/iPad browsers do not offer Web Bluetooth. Use an Android phone or a laptop with Chrome/Edge, or try a Web-Bluetooth-capable iOS browser app. The SOC log and demo work everywhere.' }) : null,
+      isIOS && kind !== 'demo' ? h('div', { class: 'notice warn', text: 'iPhone/iPad browsers do not offer Web Bluetooth. Use an Android phone or a laptop with Chrome/Edge, or try a Web-Bluetooth-capable iOS browser app. The demo works everywhere.' }) : null,
       kind === 'ble' && bleOk ? h('div', { class: 'notice', text: 'Plug the adapter into the OBD socket (under the dashboard, driver side), switch the car on, then press Connect and pick the adapter from the list. Do not pair it in phone settings first — BLE adapters connect from here.' }) : null,
     );
 
@@ -497,75 +496,6 @@
       PP.charts.lineChart($('#r-cells'), CC.series.map((x, i) => ({ name: 'Cell ' + x.id, short: '#' + x.id, color: colors[i], points: x.points })), { unitShort: 'mV', decimals: 0, zero: true });
     } else PP.charts.lineChart($('#r-cells'), [{ name: 'Spread', color: 'var(--series-1)', points: pts('cellDeltaMv') }], { unitShort: 'mV', decimals: 0, zero: true, empty: 'Needs highest/lowest cell voltages' });
     PP.charts.lineChart($('#r-soc'), [{ name: 'Charge', color: 'var(--series-1)', points: pts('soc') }], { unitShort: '%', decimals: 1 });
-  }
-
-  /* ------------------------------------------------------------------ *
-   * Manual SOC log
-   * ------------------------------------------------------------------ */
-  function renderLog() {
-    const root = $('#view-log');
-    const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-    const prev = [...state.log].sort((a, b) => b.t - a.t)[0];
-    const f = {
-      t: h('input', { type: 'datetime-local', value: nowLocal, required: true }),
-      soc: h('input', { type: 'number', min: 0, max: 100, step: 'any', inputmode: 'decimal', required: true, placeholder: 'e.g. 74' }),
-      odo: h('input', { type: 'number', step: 'any', inputmode: 'decimal', placeholder: prev && prev.odo != null ? String(prev.odo) : 'km' }),
-      state: h('select', {}, h('option', { value: 'driving', text: 'Driving' }), h('option', { value: 'parked', text: 'Parked' }), h('option', { value: 'charging', text: 'Charging' })),
-      ac: h('input', { type: 'checkbox' }),
-      ambient: h('input', { type: 'number', step: 'any', placeholder: '°C' }),
-      note: h('input', { placeholder: 'e.g. highway, 4 people, rain' }),
-    };
-    const form = h('form', { class: 'card', on: { submit: (e) => {
-      e.preventDefault();
-      const entry = { id: 'l' + Date.now().toString(36), t: new Date(f.t.value).getTime(), soc: +f.soc.value, odo: f.odo.value === '' ? null : +f.odo.value, state: f.state.value, ac: f.ac.checked, ambient: f.ambient.value === '' ? null : +f.ambient.value, note: f.note.value.trim() };
-      if (!isFinite(entry.t) || !isFinite(entry.soc)) return toast('Time and charge % are needed.');
-      state.log.push(entry);
-      kv.set('log', state.log);
-      toast('Added.');
-      renderLog();
-    } } },
-    h('h2', { text: 'Add a reading' }),
-    h('p', { class: 'muted', text: 'No adapter needed. Note the charge % and odometer from the dashboard. Each entry describes what happened since the previous one — so log at the start and end of every drive, before and after parking overnight, and before and after charging.' }),
-    h('div', { class: 'row' }, h('label', { class: 'field' }, 'When', f.t), h('label', { class: 'field' }, 'Charge %', f.soc), h('label', { class: 'field' }, 'Odometer (km)', f.odo)),
-    h('div', { class: 'row' }, h('label', { class: 'field' }, 'Since the last reading the car was', f.state), h('label', { class: 'field' }, 'Outside temp', f.ambient),
-      h('label', { class: 'field', style: { flex: 'none' } }, 'A/C used', f.ac)),
-    h('div', { class: 'row' }, h('label', { class: 'field' }, 'Note', f.note)),
-    h('div', { class: 'row', style: { marginTop: '0.5rem' } }, h('button', { class: 'btn primary', type: 'submit', text: 'Add reading' })));
-
-    const cfg = analysisConfig(activeProfile().id === 'demo' ? PP.BUILTIN_PROFILES[0] : null);
-    const L = PP.analysis.analyzeLog(state.log, cfg);
-    const findings = h('div', { class: 'card' }, h('h2', { text: 'What the log says' }),
-      L.reasons.length ? L.reasons.map((r) => h('div', { class: 'finding' }, statusChip(r.level), h('div', { class: 't', text: r.title }), r.evidence ? h('div', { class: 'ev', text: r.evidence }) : null, r.advice ? h('div', { class: 'adv', text: r.advice }) : null))
-        : h('p', { class: 'muted', text: 'Add at least two readings (with odometer for drives) to see consumption and drain.' }));
-    const sorted = [...state.log].sort((a, b) => b.t - a.t);
-    const legBy = new Map(L.legs.map((l) => [l.to.id, l]));
-    const table = h('div', { class: 'card' }, h('div', { class: 'row between' }, h('h2', { text: 'Readings' }),
-      h('div', { class: 'row' },
-        h('button', { class: 'btn small', text: 'Export', disabled: !state.log.length, on: { click: () => download('packpulse-soc-log.json', JSON.stringify(state.log, null, 1)) } }),
-        h('label', { class: 'btn small' }, 'Import', h('input', { type: 'file', accept: '.json,application/json', hidden: true, on: { change: async (e) => {
-          try {
-            const arr = JSON.parse(await e.target.files[0].text());
-            if (!Array.isArray(arr)) throw new Error('not a list');
-            const clean = arr.filter((x) => x && isFinite(x.t) && isFinite(x.soc)).map((x) => ({ id: String(x.id || 'l' + Math.random().toString(36).slice(2)), t: +x.t, soc: +x.soc, odo: x.odo == null ? null : +x.odo, state: ['driving', 'parked', 'charging'].includes(x.state) ? x.state : 'parked', ac: !!x.ac, ambient: x.ambient == null ? null : +x.ambient, note: String(x.note || '').slice(0, 200) }));
-            const ids = new Set(state.log.map((x) => x.id));
-            state.log.push(...clean.filter((x) => !ids.has(x.id)));
-            kv.set('log', state.log);
-            toast(`Imported ${clean.length} readings.`);
-            renderLog();
-          } catch (x) { toast('Could not read that file: ' + x.message); }
-        } } })))),
-      h('div', { class: 'scroll-x' }, h('table', {}, h('tr', {}, h('th', { text: 'When' }), h('th', { class: 'num', text: 'Charge' }), h('th', { class: 'num', text: 'Odometer' }), h('th', { text: 'Since previous' }), h('th', { class: 'num', text: 'Result' }), h('th', { text: '' })),
-        sorted.map((e) => {
-          const leg = legBy.get(e.id);
-          let res = '';
-          if (leg && leg.whKm != null) res = `${leg.km} km · ${leg.whKm} Wh/km`;
-          else if (leg && leg.pctPerDay != null) res = `${fmt(leg.dSoc, 1)} pts in ${leg.hours} h (${leg.pctPerDay}%/day)`;
-          else if (leg) res = `${leg.dSoc > 0 ? '+' : ''}${fmt(leg.dSoc, 1)} pts`;
-          return h('tr', {}, h('td', { text: when(e.t) }), h('td', { class: 'num', text: fmt(e.soc, 0, '%') }), h('td', { class: 'num', text: e.odo != null ? fmt(e.odo, 0) : '—' }),
-            h('td', { text: `${e.state}${e.ac ? ' · A/C' : ''}${e.note ? ' · ' + e.note : ''}` }), h('td', { class: 'num', text: res }),
-            h('td', {}, h('button', { class: 'btn small danger', text: 'Delete', 'aria-label': 'Delete reading', on: { click: () => { state.log = state.log.filter((x) => x.id !== e.id); kv.set('log', state.log); renderLog(); } } })));
-        }))));
-    root.replaceChildren(h('div', { class: 'grid2' }, form, findings), h('div', { style: { height: '0.9rem' } }), table);
   }
 
   /* ------------------------------------------------------------------ *
@@ -822,9 +752,8 @@
     const ul = (...li) => h('ul', {}, li.map((t) => h('li', { text: t })));
     root.replaceChildren(h('div', { class: 'card help' },
       h('h2', { text: 'How to use PackPulse' }),
-      ...sec('Two ways to assess your battery',
-        ul('Without an adapter: the SOC log tab. Note charge % and odometer at the start and end of drives, and before and after parking. PackPulse works out Wh/km, range from 100%, the effect of A/C, and parked drain.',
-          'With an OBD adapter: live readings, recorded sessions, and a full report — capacity, cell balance, weak cells, resistance, temperatures, and a breakdown of where each point of charge went.')),
+      ...sec('What PackPulse checks',
+        ul('With an OBD adapter: live readings, recorded sessions, and a report that checks each cell for damage and traces sudden charge drops to a cell — plus capacity, cell balance, resistance and temperatures.')),
       ...sec('What you need',
         ul('An ELM327-compatible OBD-II adapter. Bluetooth LE models connect from Android phones and laptops; USB models (and classic Bluetooth paired as a COM port) work on laptops. Cheap clones vary — if one misbehaves, a better-known brand usually fixes it.',
           'Chrome or Edge (Android, Windows, macOS, Linux, ChromeOS). iPhone/iPad browsers have no Web Bluetooth.',
