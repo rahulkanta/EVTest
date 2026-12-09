@@ -147,6 +147,14 @@ details summary { cursor: pointer; font-weight: 600; }
 .help h3 { margin-top: 1rem; }
 .help li { margin: 0.25rem 0; }
 
+td.cell-id { font-weight: 700; white-space: nowrap; }
+@media (max-width: 640px) {
+  .stack-table tr:first-child { display: none; }
+  .stack-table, .stack-table tbody, .stack-table tr, .stack-table td { display: block; width: 100%; }
+  .stack-table tr { border: 1px solid var(--border); border-radius: 10px; padding: 0.5rem 0.7rem; margin-bottom: 0.5rem; }
+  .stack-table td { border: none; padding: 0.2rem 0; }
+  .stack-table td[data-label]::before { content: attr(data-label); display: block; font-size: 0.75rem; color: var(--text-2); }
+}
 @media (max-width: 560px) {
   main { padding: 0.6rem; }
   .card { padding: 0.8rem; }

@@ -53,7 +53,8 @@
     }
     const det = s11 * s22 - s12 * s12;
     if (Math.abs(det) < 1e-9) return null;
-    return { b: (s1y * s22 - s2y * s12) / det, c: (s2y * s11 - s1y * s12) / det };
+    const b = (s1y * s22 - s2y * s12) / det, c = (s2y * s11 - s1y * s12) / det;
+    return { a: my - b * m1 - c * m2, b, c };
   }
   const round = (v, d) => (v == null || !isFinite(v) ? null : Math.round(v * 10 ** (d || 0)) / 10 ** (d || 0));
 
@@ -326,6 +327,7 @@
       energyOutKwh: round(eOut, 2), energyInKwh: round(eIn, 2), regenKwh: round(regen, 2), hasCurrent, hasSoc,
     };
     out.attribution = attributeDrop(out, cfg);
+    out.cellCheck = cellDiagnosis(S, out, cfg);
     out.reasons = explain(out, cfg);
     out.scorecard = scorecard(S, out, cfg);
     return out;
@@ -376,7 +378,9 @@
   /** Turn findings into plain-language reasons with evidence and what to do. */
   function explain(o, cfg) {
     const R = [];
-    const add = (level, title, evidence, advice) => R.push({ level, title, evidence, advice });
+    // cat: 'cell' = about individual cells (shown in the cell section), 'usage' = how the car was used, 'pack' = whole-battery health
+    let cat = 'cell';
+    const add = (level, title, evidence, advice) => R.push({ level, title, evidence, advice, cat });
 
     for (const e of o.events.filter((x) => x.kind === 'drop')) {
       add('watch', `The charge reading jumped down ${Math.abs(e.excess)} points at about ${e.from}%`,
@@ -389,6 +393,7 @@
       add('info', `The charge reading jumped up ${e.excess} points at about ${e.from}%`, 'The battery computer re-estimated upwards (common after a rest period).', 'Nothing to do; it shows the estimate was low before.');
     }
 
+    cat = 'usage';
     const c = o.consumption;
     if (c && c.whKm) {
       if (c.whKm > cfg.refWhKm * 1.15) {
@@ -410,6 +415,7 @@
       else add('good', `Parked drain is low (${d.pctPerDay}% per day)`, `Over ${d.hours} h parked.`, null);
     }
 
+    cat = 'pack';
     const b = o.balance;
     if (b) {
       const ref = b.endsMv != null ? b.endsMv : b.restMv;
@@ -417,11 +423,13 @@
       if (ref > 80) add('concern', `Cells are far apart: ${ref} mV spread ${where}`, `Highest spread seen: ${b.maxMv} mV.`, 'The weakest cell limits the whole pack, so usable range shrinks and the charge reading can fall quickly near empty. Ask for a balancing check and cell-level test.');
       else if (ref > 40) add('watch', `Cell spread ${ref} mV ${where}`, `Highest spread seen: ${b.maxMv} mV.`, 'Moderate. A full charge that is allowed to finish (balancing happens at the top) often narrows it. Re-check in a few weeks.');
       else add('good', `Cells are well matched (${ref} mV ${where})`, b.endsMv == null && cfg.chemistry !== 'NMC' ? 'On LFP, spread hides in the middle of the charge range; a reading near empty or full is more telling.' : `Highest spread seen: ${b.maxMv} mV.`, null);
+      cat = 'cell';
       if (b.lowestCell && b.lowestCell.share >= 60) add(b.growsAtLowSoc ? 'watch' : 'info', `Cell ${b.lowestCell.id} is usually the lowest (${b.lowestCell.share}% of the time under load)`,
         b.growsAtLowSoc ? 'And the spread grows as the charge falls — the pattern of a cell with less capacity than the rest.' : 'The spread does not clearly grow with falling charge.',
         b.growsAtLowSoc ? 'A low-capacity cell makes the pack hit "empty" early. Mention the cell number at service.' : null);
       for (const lc of b.lowCapacityCells || []) add('watch', `Cell ${lc.id} falls behind as the charge drops`, `It loses about ${lc.mvPer10pts} mV more than a typical cell for every 10 points of charge used — the pattern of a cell with less capacity.`, 'A low-capacity cell makes the pack reach "empty" early and often triggers the battery computer to pull the charge reading down. Mention the cell number at service.');
       for (const hc of b.highResistanceCells || []) add('watch', `Cell ${hc.id} sags more than the others under load`, `About ${hc.extraMohm} mΩ more resistance than a typical cell.`, 'High resistance shows up as early voltage sag and heat. Mention the cell number at service.');
+      cat = 'pack';
     }
     if (o.capacity) {
       const cap = o.capacity;
@@ -467,58 +475,191 @@
     rows.push({ key: 'temp', label: 'Pack temperature range', value: o.thermal ? `${o.thermal.min} – ${o.thermal.max} °C` : '—', source: o.thermal ? 'reported' : 'not available',
       level: !o.thermal ? 'na' : o.thermal.max > 50 ? 'concern' : o.thermal.max > 42 ? 'watch' : 'good' });
     rows.push({ key: 'res', label: 'Pack resistance', value: o.resistance ? `${o.resistance.packMohm} mΩ` : '—', source: o.resistance ? 'calculated · track the trend' : 'needs current & voltage while driving', level: o.resistance ? 'info' : 'na' });
-    rows.push({ key: 'use', label: 'Driving consumption', value: o.consumption && o.consumption.whKm ? `${o.consumption.whKm} Wh/km` : o.consumption && o.consumption.whKmFromSoc ? `${o.consumption.whKmFromSoc} Wh/km` : '—',
-      source: o.consumption ? (o.consumption.whKm ? 'calculated from energy' : 'calculated from charge reading') : 'needs a drive',
-      level: !o.consumption ? 'na' : (o.consumption.whKm || o.consumption.whKmFromSoc) > cfg.refWhKm * 1.15 ? 'watch' : 'good' });
-    rows.push({ key: 'drain', label: 'Parked drain', value: o.drain ? `${o.drain.pctPerDay}% / day` : '—', source: o.drain ? 'calculated' : 'needs ≥ 30 min parked',
-      level: !o.drain ? 'na' : o.drain.pctPerDay > 2 ? 'concern' : o.drain.pctPerDay > 1 ? 'watch' : 'good' });
+    const cc = o.cellCheck;
+    if (cc) rows.unshift({ key: 'cells', label: 'Damaged cells', value: cc.mode === 'none' ? '—' : cc.cells.length ? cc.cells.map((c) => '#' + c.id).join(', ') : 'none found',
+      source: cc.mode === 'full' ? `checked cell by cell (${cc.coverage.nCells} cells)` : cc.mode === 'extremes' ? 'from highest/lowest cell only' : 'needs cell voltages',
+      level: cc.verdict.level });
     rows.push({ key: '12v', label: '12 V system', value: o.aux12V ? `${o.aux12V.min} – ${o.aux12V.max} V` : '—', source: o.aux12V ? 'measured' : 'not available',
       level: !o.aux12V ? 'na' : o.aux12V.min < 11.8 ? 'concern' : 'good' });
     return rows;
   }
 
   /* ------------------------------------------------------------------ *
-   * Manual log (no adapter needed): SOC and odometer noted by hand.
-   * Each entry describes what happened *since the previous entry*.
+   * Cell diagnosis: is any individual cell damaged, and did a damaged
+   * cell cause the charge to drop?
+   *   low capacity   — the cell falls further behind the others as the charge drops
+   *   high resistance — the cell sags more than the others under load
+   *   sits low at rest — imbalance or self-discharge
+   * With the full cell list each cell is judged on its own; with only the
+   * highest/lowest cell values a suspect can be named but not confirmed.
    * ------------------------------------------------------------------ */
-  function analyzeLog(entries, config) {
-    const cfg = { ...DEFAULTS, ...(config || {}) };
-    const E = [...(entries || [])].filter((e) => isFinite(e.t) && isFinite(e.soc)).sort((a, b) => a.t - b.t);
-    const legs = [];
-    for (let i = 1; i < E.length; i++) {
-      const a = E[i - 1], b = E[i];
-      const hours = (b.t - a.t) / 3.6e6;
-      const dSoc = b.soc - a.soc;
-      const km = a.odo != null && b.odo != null && b.odo >= a.odo ? b.odo - a.odo : null;
-      const leg = { from: a, to: b, kind: b.state || (km ? 'driving' : 'parked'), hours: round(hours, 2), dSoc: round(dSoc, 1), km: km != null ? round(km, 1) : null, ac: !!b.ac, ambient: b.ambient };
-      if (leg.kind === 'driving' && km > 0 && dSoc < 0) {
-        leg.whKm = round(((-dSoc / 100) * cfg.usableKwh * 1000) / km, 0);
-        leg.kmPerPct = round(km / -dSoc, 2);
+  function cellDiagnosis(S, o, cfg) {
+    const res = { mode: 'none', cells: [], drops: [], coverage: {}, verdict: null };
+    const socs = S.map((s) => s.soc).filter((v) => v != null);
+    const Is = S.map((s) => s.packI).filter((v) => v != null);
+    res.coverage = {
+      socMin: socs.length ? round(Math.min(...socs), 1) : null,
+      socMax: socs.length ? round(Math.max(...socs), 1) : null,
+      loadRangeA: Is.length ? round(Math.max(...Is) - Math.min(...Is), 0) : null,
+    };
+    const rows = S.filter((s) => Array.isArray(s.cells) && s.cells.length > 4 && s.packI != null && s.soc != null);
+    const n = rows.length ? rows[0].cells.length : 0;
+    const full = rows.filter((s) => s.cells.length === n);
+    const typicalCellR = o.resistance && cfg.cellsInSeries ? o.resistance.packMohm / cfg.cellsInSeries : null;
+
+    if (full.length >= 10) {
+      res.mode = 'full';
+      res.coverage.nCells = n;
+      const dev = full.map((s) => { const m = s.cells.reduce((a, b) => a + b, 0) / n; return s.cells.map((v) => (v - m) * 1000); });
+      const socList = full.map((s) => s.soc), iList = full.map((s) => s.packI);
+      const socSpan = Math.max(...socList) - Math.min(...socList);
+      const restIdx = full.map((s, i) => (Math.abs(s.packI) < 5 ? i : -1)).filter((i) => i >= 0);
+      // Offset with no load, taken at the highest charge seen: a low-capacity cell barely differs
+      // there, so this isolates imbalance / self-discharge from a capacity fault.
+      const refSoc = Math.min(Math.max(...socList), 80);
+      const B = [], C = [], R = [];
+      for (let c = 0; c < n; c++) {
+        const f = fit2(iList, socList, dev.map((d) => d[c]));
+        B.push(f ? f.b : 0);
+        C.push(f ? f.c : 0);
+        R.push(f ? f.a + f.c * refSoc : 0);
       }
-      if (leg.kind === 'parked' && hours >= 1) leg.pctPerDay = round((-dSoc / hours) * 24, 2);
-      legs.push(leg);
+      res._loadSag = B.map((b) => b - median(B)); // per-cell extra mV per A, used to judge drops fairly
+      const spread = (arr) => { const med = median(arr); return { med, mad: median(arr.map((x) => Math.abs(x - med))) || 1e-6 }; };
+      const sb = spread(B), sc = spread(C), sr = spread(R);
+      const lowSocRow = full.reduce((a, s, i) => (s.soc < full[a].soc ? i : a), 0);
+      for (let c = 0; c < n; c++) {
+        const issues = [];
+        const extraR = -(B[c] - sb.med); // mΩ (mV per A)
+        if (res.coverage.loadRangeA >= 30 && extraR / sb.mad > 6 && extraR > 0.2) {
+          const bad = extraR > 0.5 || (typicalCellR && extraR / typicalCellR > 0.6);
+          issues.push({ type: 'resistance', level: bad ? 'concern' : 'watch', value: round(extraR, 2),
+            amount: `+${round(extraR, 2)} mΩ${typicalCellR ? ` (${round((extraR / typicalCellR) * 100, 0)}% above a typical cell)` : ''}`,
+            effect: 'Sags more than the others when you accelerate. Under heavy load it hits its low-voltage limit first, which can make the car cut power or pull the charge reading down.' });
+        }
+        const fall = (C[c] - sc.med) * 10; // extra mV lost per 10 points of charge used
+        if (socSpan >= 10 && fall / (sc.mad * 10) > 6 && fall > 1) {
+          issues.push({ type: 'capacity', level: fall > 4 ? 'concern' : 'watch', value: round(fall, 1),
+            amount: `falls ${round(fall, 1)} mV further behind per 10 points of charge used` + (full[lowSocRow].soc < 40 && dev[lowSocRow][c] < 0 ? `; ${round(-dev[lowSocRow][c], 0)} mV below average at ${round(full[lowSocRow].soc, 0)}% charge` : ''),
+            effect: 'Holds less charge than the others, so it reaches "empty" first. The car has to stop at that cell\'s limit, so usable range shrinks and the charge reading drops faster near the bottom.' });
+        }
+        const low = -(R[c] - sr.med);
+        if (restIdx.length >= 5 && low / sr.mad > 6 && low > 15) {
+          issues.push({ type: 'rest', level: low > 40 ? 'concern' : 'watch', value: round(low, 0),
+            amount: `${round(low, 0)} mV below the typical cell with no load (at ${round(refSoc, 0)}% charge)`,
+            effect: 'Sits lower than its neighbours even at rest: out of balance, or losing charge on its own (self-discharge). If the gap grows from week to week, the cell is self-discharging.' });
+        }
+        if (issues.length) {
+          const level = issues.some((x) => x.level === 'concern') ? 'concern' : 'watch';
+          res.cells.push({ id: c + 1, level, issues });
+        }
+      }
+      res.cells.sort((a, b) => (a.level === b.level ? a.id - b.id : a.level === 'concern' ? -1 : 1));
+      res.series = res.cells.slice(0, 3).map((cl) => ({ id: cl.id, points: full.map((s, i) => [s.t, dev[i][cl.id - 1]]) }));
+    } else if (S.some((s) => s.cellMinId != null && s.cellDeltaMv != null)) {
+      // Only the highest/lowest cell are known: name a suspect from which cell keeps being lowest.
+      res.mode = 'extremes';
+      const X = S.filter((s) => s.cellMinId != null && s.cellDeltaMv != null);
+      const tally = (arr) => { const t = {}; arr.forEach((s) => (t[s.cellMinId] = (t[s.cellMinId] || 0) + 1)); const top = Object.entries(t).sort((a, b) => b[1] - a[1])[0]; return top ? { id: +top[0], share: top[1] / arr.length, n: arr.length } : null; };
+      const atRest = tally(X.filter((s) => s.packI != null && Math.abs(s.packI) < 5));
+      const loaded = tally(X.filter((s) => s.packI != null && s.packI > 20));
+      // Capacity pattern: the same cell is lowest with no load, and its gap widens as the charge falls.
+      const restS = X.filter((s) => s.packI != null && Math.abs(s.packI) < 5 && s.soc != null && atRest && s.cellMinId === atRest.id);
+      const capFit = restS.length >= 5 ? linreg(restS.map((s) => s.soc), restS.map((s) => s.cellDeltaMv)) : null;
+      const socSpanRest = restS.length ? Math.max(...restS.map((s) => s.soc)) - Math.min(...restS.map((s) => s.soc)) : 0;
+      if (atRest && atRest.n >= 5 && atRest.share >= 0.6 && capFit && socSpanRest >= 10 && capFit.slope < -0.4) {
+        res.cells.push({ id: atRest.id, level: 'watch', suspected: true, issues: [{ type: 'capacity', level: 'watch', value: round(-capFit.slope * 10, 1),
+          amount: `lowest cell ${round(atRest.share * 100, 0)}% of the time with no load; its gap widens ${round(-capFit.slope * 10, 1)} mV per 10 points of charge used`,
+          effect: 'Pattern of a cell with less capacity: it reaches "empty" first and pulls the charge reading down near the bottom. Map the full cell list to confirm.' }] });
+      }
+      // Resistance pattern: a cell that becomes the lowest only under load, with a clearly larger spread then.
+      const restMed = median(X.filter((s) => s.packI != null && Math.abs(s.packI) < 5).map((s) => s.cellDeltaMv));
+      const loadMed = median(X.filter((s) => s.packI != null && s.packI > 20).map((s) => s.cellDeltaMv));
+      if (loaded && loaded.n >= 5 && loaded.share >= 0.6 && (!atRest || loaded.id !== atRest.id) && restMed != null && loadMed != null && loadMed - restMed > 15) {
+        res.cells.push({ id: loaded.id, level: 'watch', suspected: true, issues: [{ type: 'resistance', level: 'watch', value: round(loadMed - restMed, 0),
+          amount: `lowest cell ${round(loaded.share * 100, 0)}% of the time under load (but not at rest); spread ${round(loadMed, 0)} mV under load vs ${round(restMed, 0)} mV at rest`,
+          effect: 'Pattern of a high-resistance cell: it sags first when you accelerate. Map the full cell list to confirm.' }] });
+      }
     }
-    const drives = legs.filter((l) => l.whKm != null);
-    const parks = legs.filter((l) => l.pctPerDay != null);
-    const totKm = drives.reduce((a, l) => a + l.km, 0);
-    const totPct = drives.reduce((a, l) => a - l.dSoc, 0);
-    const avgWhKm = totKm ? round(((totPct / 100) * cfg.usableKwh * 1000) / totKm, 0) : null;
-    const grp = (f) => { const d = drives.filter(f); const km = d.reduce((a, l) => a + l.km, 0); const pct = d.reduce((a, l) => a - l.dSoc, 0); return km ? { km: round(km, 0), whKm: round(((pct / 100) * cfg.usableKwh * 1000) / km, 0), n: d.length } : null; };
-    const withAc = grp((l) => l.ac), noAc = grp((l) => !l.ac);
-    const parkH = parks.reduce((a, l) => a + l.hours, 0);
-    const drainPerDay = parkH ? round((parks.reduce((a, l) => a - l.dSoc, 0) / parkH) * 24, 2) : null;
-    const reasons = [];
-    if (avgWhKm != null) {
-      reasons.push({ level: avgWhKm > cfg.refWhKm * 1.15 ? 'watch' : 'good', title: `Average ${avgWhKm} Wh/km → about ${round((cfg.usableKwh * 1000) / avgWhKm, 0)} km from 100% to 0%`, evidence: `${round(totKm, 0)} km over ${drives.length} logged drive(s). Assumes ${cfg.usableKwh} kWh usable.`, advice: null });
-      const worst = [...drives].sort((a, b) => b.whKm - a.whKm)[0];
-      if (worst && avgWhKm && worst.whKm > avgWhKm * 1.3 && drives.length > 2) reasons.push({ level: 'info', title: `Thirstiest drive: ${worst.whKm} Wh/km`, evidence: `${worst.km} km${worst.ac ? ' with A/C' : ''}${worst.from.note ? ' — ' + worst.from.note : ''}${worst.to.note ? ' — ' + worst.to.note : ''}.`, advice: 'Compare with your notes: speed, traffic, load and A/C use explain most of the difference.' });
+
+    // Link each sudden charge drop to the cell that was lowest when it happened.
+    const flagged = new Map(res.cells.map((c) => [c.id, c]));
+    for (const e of (o.events || []).filter((x) => x.kind === 'drop')) {
+      let win = S.filter((s) => s.t >= e.t0 - 60e3 && s.t <= e.t1 + 10e3);
+      // With the full cell list, judge only from samples that carry it (they can be load-corrected);
+      // widen the window a little if the list is read only every few cycles.
+      if (res.mode === 'full') {
+        let wl = win.filter((s) => Array.isArray(s.cells) && s.cells.length);
+        if (wl.length < 2) wl = S.filter((s) => s.t >= e.t0 - 180e3 && s.t <= e.t1 + 60e3 && Array.isArray(s.cells) && s.cells.length);
+        if (wl.length) win = wl;
+      } else if (res.mode === 'extremes') {
+        // Without the full list a sag under load can't be corrected, so use the no-load moments nearest the drop.
+        const near = S.filter((s) => Math.abs(s.t - e.t1) <= 15 * 60e3 && s.packI != null && Math.abs(s.packI) < 5 && s.cellMinId != null);
+        if (near.length >= 2) win = near;
+      }
+      const ids = {};
+      let gap = null, vmin = null;
+      for (const s of win) {
+        let id = s.cellMinId, g = s.cellDeltaMv;
+        if (Array.isArray(s.cells) && s.cells.length) {
+          // Remove each cell's own extra sag under the present current, so a high-resistance
+          // cell dipping under load is not mistaken for the cell that ran out of charge.
+          const m = s.cells.reduce((a, b) => a + b, 0) / s.cells.length;
+          const adj = s.cells.map((v, k) => (v - m) * 1000 - (res._loadSag && s.packI != null ? (res._loadSag[k] || 0) * s.packI : 0));
+          const lo = Math.min(...adj);
+          id = adj.indexOf(lo) + 1;
+          g = -lo;
+        }
+        if (id != null) ids[id] = (ids[id] || 0) + 1;
+        if (g != null) gap = gap == null ? g : Math.max(gap, g);
+        if (s.cellMin != null) vmin = vmin == null ? s.cellMin : Math.min(vmin, s.cellMin);
+      }
+      const top = Object.entries(ids).sort((a, b) => b[1] - a[1])[0];
+      const cellId = top ? +top[0] : null;
+      const known = cellId != null && flagged.get(cellId);
+      let cause, level;
+      if (known && known.issues.some((x) => x.type === 'capacity' || x.type === 'rest')) {
+        level = known.suspected ? 'watch' : 'concern';
+        cause = `${known.suspected ? 'Probably' : 'Most likely'} caused by cell ${cellId}: it was the lowest cell${gap != null ? `, ${round(gap, 0)} mV below the ${res.mode === 'full' ? 'average' : 'highest'}` : ''}${vmin != null ? ` (${round(vmin, 3)} V)` : ''}, and it is ${known.suspected ? 'the suspected' : 'flagged above as a'} low-capacity cell. The battery computer re-estimated the charge from that weak cell.`;
+      } else if (known) {
+        level = 'watch';
+        cause = `Cell ${cellId} was the lowest cell when it happened${gap != null ? ` (${round(gap, 0)} mV below)` : ''} and is flagged for high resistance — it may have dipped under load and triggered the correction.`;
+      } else if (cellId != null && gap != null && gap > 50) {
+        level = 'watch';
+        cause = `Cell ${cellId} was ${round(gap, 0)} mV below the ${res.mode === 'full' ? 'average' : 'highest'} at the time. That is a large gap, but this session alone does not show a lasting fault in it — record another session that goes as low to check.`;
+      } else if (cellId != null) {
+        level = 'good';
+        cause = 'No single cell stood out at the time (all cells close together), so this looks like the battery computer\'s normal re-estimate on a flat LFP voltage curve, not a damaged cell.';
+      } else {
+        level = 'na';
+        cause = 'No cell readings were available at that moment, so the cause cannot be tied to a cell.';
+      }
+      res.drops.push({ ...e, cellId, gapMv: gap != null ? round(gap, 0) : null, vmin, level, cause });
     }
-    if (withAc && noAc && withAc.n >= 1 && noAc.n >= 1) reasons.push({ level: 'info', title: `A/C drives used ${withAc.whKm} Wh/km vs ${noAc.whKm} Wh/km without`, evidence: `${withAc.km} km with A/C, ${noAc.km} km without.`, advice: null });
-    if (drainPerDay != null) reasons.push({ level: drainPerDay > 2 ? 'concern' : drainPerDay > 1 ? 'watch' : 'good', title: `Parked drain ${drainPerDay}% per day`, evidence: `${round(parkH, 0)} h of parking logged.`, advice: drainPerDay > 1 ? 'Unplug any OBD adapter, check accessories, and have the 12 V battery checked. Readings at 1% resolution need ≥ 24 h of parking to be meaningful.' : null });
-    const jumps = legs.filter((l) => l.kind === 'parked' && l.hours < 2 && l.dSoc <= -3);
-    for (const j of jumps) reasons.push({ level: 'watch', title: `Charge fell ${-j.dSoc} points in ${j.hours} h while parked`, evidence: 'Too fast for normal standby draw.', advice: 'This is often the battery computer correcting its estimate (common on LFP when last full charge was long ago). Charge to 100% and watch whether it repeats.' });
-    return { legs, avgWhKm, drainPerDay, withAc, noAc, reasons };
+
+    // Overall verdict
+    const damaged = res.cells.filter((c) => c.level === 'concern');
+    const watch = res.cells.filter((c) => c.level === 'watch');
+    const kinds = (c) => c.issues.map((x) => ({ capacity: 'low capacity', resistance: 'high resistance', rest: 'sits low at rest' }[x.type])).join(' + ');
+    const lowEnough = res.coverage.socMin != null && res.coverage.socMin <= (cfg.chemistry === 'NMC' ? 40 : 30);
+    const linked = res.drops.filter((d) => d.level === 'concern');
+    if (res.mode === 'none') {
+      res.verdict = { level: 'na', title: 'No cell data in this recording', text: 'Cell checks need cell voltages. Map at least "highest cell" and "lowest cell" (with their cell numbers) — or better, the full cell list — on the Discover tab, then record again.' };
+    } else if (damaged.length) {
+      res.verdict = { level: 'concern', title: `${damaged.length === 1 ? 'Cell' : 'Cells'} ${damaged.map((c) => c.id).join(', ')} ${damaged.length === 1 ? 'looks' : 'look'} damaged`,
+        text: damaged.map((c) => `Cell ${c.id}: ${kinds(c)}.`).join(' ') + (linked.length ? ` ${linked.length === 1 ? 'The sudden charge drop' : `${linked.length} sudden charge drops`} in this recording ${linked.length === 1 ? 'was' : 'were'} caused by a damaged cell.` : '') + ' Show the cell numbers to the service centre and ask for a cell-level test.' };
+    } else if (watch.length) {
+      res.verdict = { level: 'watch', title: `${watch.length === 1 ? 'Cell' : 'Cells'} ${watch.map((c) => c.id).join(', ')} ${watch.some((c) => c.suspected) ? 'suspected' : 'showing early signs'}`,
+        text: watch.map((c) => `Cell ${c.id}: ${kinds(c)}.`).join(' ') + (res.drops.some((d) => d.level === 'watch' && flagged.has(d.cellId)) ? ' A sudden charge drop in this recording points to one of these cells.' : '') + ' Not yet clearly damaged. Record again in a few weeks (ideally down to ~20% charge) and see whether it gets worse.' };
+    } else {
+      res.verdict = { level: 'good', title: 'No damaged cell found',
+        text: (res.mode === 'extremes' ? 'No cell is consistently the weakest. With only highest/lowest cell values a fault can hide; mapping the full cell list gives a cell-by-cell check. ' : 'Every cell behaves like the others under load and as the charge falls. ') +
+          (lowEnough ? '' : `This recording only went down to ${res.coverage.socMin}% charge. Weak ${cfg.chemistry === 'NMC' ? '' : 'LFP '}cells show up mainly below ~${cfg.chemistry === 'NMC' ? 40 : 30}%, so record a drive that goes lower to be sure.`) };
+    }
+    res.coverage.lowEnough = lowEnough;
+    delete res._loadSag;
+    return res;
   }
 
-  PP.analysis = { analyzeSession, analyzeLog, fillForward, DEFAULTS, KIND_LABEL, linreg, median };
+  PP.analysis = { analyzeSession, cellDiagnosis, fillForward, DEFAULTS, KIND_LABEL, linreg, median };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -89,6 +89,7 @@
       const u = el('text', { x: 4, y: m.t + 4, class: 'viz-axis' }, grid);
       u.textContent = o.unit;
     }
+    const endLabels = [];
     for (const s of series) {
       const pts = s.points.filter((p) => p[1] != null && isFinite(p[1]));
       if (!pts.length) continue;
@@ -100,11 +101,14 @@
         prevT = p[0];
       }
       el('path', { d, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
-      if (series.length > 1) {
-        const lp = pts[pts.length - 1];
-        const lab = el('text', { x: W - m.r + 4, y: y(lp[1]) + 4, class: 'viz-label' }, svg);
-        lab.textContent = s.short || s.name;
-      }
+      if (series.length > 1) endLabels.push({ y: y(pts[pts.length - 1][1]), text: s.short || s.name });
+    }
+    // End-of-line names, pushed apart so they never overlap.
+    endLabels.sort((a, b) => a.y - b.y);
+    for (let i = 1; i < endLabels.length; i++) if (endLabels[i].y - endLabels[i - 1].y < 14) endLabels[i].y = endLabels[i - 1].y + 14;
+    for (const l of endLabels) {
+      const lab = el('text', { x: W - m.r + 4, y: l.y + 4, class: 'viz-label' }, svg);
+      lab.textContent = l.text;
     }
     // crosshair + tooltip
     const hair = el('line', { y1: m.t, y2: H - m.b, class: 'viz-hair', visibility: 'hidden' }, svg);
